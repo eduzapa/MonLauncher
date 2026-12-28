@@ -6,6 +6,8 @@ import android.graphics.ImageDecoder
 import android.graphics.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import mon.launcher.core.ClockShade
+import mon.launcher.core.DockTint
 import mon.launcher.core.PixelSize
 import mon.launcher.core.decodePlan
 import java.io.File
@@ -24,6 +26,10 @@ class WallpaperImages(
     val glass: Bitmap,
     val heavy: Bitmap,
     val version: String,
+    /** See [DockTint]. For a video, from its first frame. */
+    val dockTint: Float,
+    /** See [ClockShade]. For a video, from its first frame. */
+    val clockShade: Float,
     /** Set for a video wallpaper. The three pictures are then made from its first frame. */
     val video: VideoWallpaper? = null,
 ) {
@@ -79,8 +85,8 @@ object Wallpaper {
     /** Wallpapers kept in the cache. */
     private const val CACHED = 4
 
-    /** 2: decoded with ImageDecoder, so phone photos are upright. */
-    private const val CACHE_FORMAT = 2
+    /** 2: decoded with ImageDecoder, so phone photos are upright. 4: with the dock's tint and the clock's shade. */
+    private const val CACHE_FORMAT = 4
 
     /**
      * The pictures, and for a newly processed wallpaper, [saveToCache] to call after showing them.
@@ -126,13 +132,15 @@ object Wallpaper {
             .forEach { it.deleteRecursively() }
     }
 
-    private class Processed(val sharp: Bitmap, val glassSmall: Bitmap, val heavySmall: Bitmap) {
+    private class Processed(val sharp: Bitmap, val glassSmall: Bitmap, val heavySmall: Bitmap, val dockTint: Float, val clockShade: Float) {
         // The heavy blur stays a normal bitmap: the upload page compresses it, and it's tiny.
         fun toImages(version: String, video: VideoWallpaper?) = WallpaperImages(
             sharp = sharp.drawOnly(),
             glass = glassSmall.drawOnly(),
             heavy = heavySmall,
             version = version,
+            dockTint = dockTint,
+            clockShade = clockShade,
             video = video,
         )
     }
@@ -142,10 +150,13 @@ object Wallpaper {
 
     private fun readCache(dir: File, stamp: String, version: String, video: VideoWallpaper?): WallpaperImages? = runCatching {
         if (File(dir, "stamp").readText() != stamp) return null
+        val (dockTint, clockShade) = File(dir, "tint").readLines().map { it.toFloat() }
         Processed(
             sharp = BitmapFactory.decodeFile(File(dir, "sharp.jpg").path, drawOnlyDecode) ?: return null,
             glassSmall = BitmapFactory.decodeFile(File(dir, "glass.png").path, drawOnlyDecode) ?: return null,
             heavySmall = BitmapFactory.decodeFile(File(dir, "heavy.png").path) ?: return null,
+            dockTint = dockTint,
+            clockShade = clockShade,
         ).toImages(version, video)
     }.getOrNull()
 
@@ -155,6 +166,7 @@ object Wallpaper {
         File(dir, "sharp.jpg").outputStream().use { images.sharp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
         File(dir, "glass.png").outputStream().use { images.glassSmall.compress(Bitmap.CompressFormat.PNG, 100, it) }
         File(dir, "heavy.png").outputStream().use { images.heavySmall.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(dir, "tint").writeText("${images.dockTint}\n${images.clockShade}")
         File(dir, "stamp").writeText(stamp) // written last, so a partial cache is never read
     }
 
@@ -167,11 +179,25 @@ object Wallpaper {
             // Small or extreme pictures come out smaller than the screen.
             Bitmap.createScaledBitmap(decoded, WIDTH, HEIGHT, true)
         }
+        val glass = blurSmall(sharp, shrink = 2, radius = 3)
         return Processed(
             sharp = sharp,
-            glassSmall = blurSmall(sharp, shrink = 2, radius = 3),
+            glassSmall = glass,
             heavySmall = blurSmall(sharp, shrink = 24, radius = 4),
+            // The strip of the screen that a full dock covers.
+            dockTint = glass.part(0.02f, 0.75f, 0.98f, 0.94f, DockTint::of),
+            // The top right corner, with room for a long date.
+            clockShade = glass.part(0.64f, 0.07f, 0.95f, 0.31f, ClockShade::of),
         )
+    }
+
+    /** Measures a part of the picture, given as fractions of its size. */
+    private fun Bitmap.part(left: Float, top: Float, right: Float, bottom: Float, measure: (IntArray, Int) -> Float): Float {
+        val x = (width * left).toInt()
+        val y = (height * top).toInt()
+        val w = (width * right).toInt() - x
+        val h = (height * bottom).toInt() - y
+        return measure(IntArray(w * h).also { getPixels(it, 0, w, x, y, w, h) }, w)
     }
 
     internal fun boxBlur(src: Bitmap, radius: Int): Bitmap {

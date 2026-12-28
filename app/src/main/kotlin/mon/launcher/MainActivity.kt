@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mon.launcher.core.Action
@@ -32,6 +33,7 @@ import mon.launcher.core.Home
 import mon.launcher.core.Place
 import mon.launcher.core.Release
 import mon.launcher.core.Updates
+import mon.launcher.core.WallpaperSource
 import mon.launcher.core.Weather
 import mon.launcher.core.WeatherReading
 import java.io.File
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var wallpapers: WallpaperLibrary
     private lateinit var weatherService: WeatherService
     private lateinit var updater: Updater
+    private lateinit var rotation: WallpaperRotation
 
     private var home by mutableStateOf<Home?>(null)
     private var wallpaper by mutableStateOf<WallpaperImages?>(null)
@@ -70,6 +73,9 @@ class MainActivity : ComponentActivity() {
     /** No key pressed for [IDLE_MS]: a video wallpaper pauses until the next key. */
     private var idle by mutableStateOf(false)
     private var idleTimer: Job? = null
+    private var rotationStatus by mutableStateOf(RotationStatus.Idle)
+    /** Nothing is open on top of the home screen. */
+    private var homeBare by mutableStateOf(false)
     /** Makes the video wallpaper's glass frames. */
     private var trackJob: Job? = null
     /** Versions of wallpapers that couldn't be shown, so they aren't tried on every return to Home. */
@@ -109,6 +115,7 @@ class MainActivity : ComponentActivity() {
         sounds = Sounds(this)
         settingsStore = SettingsStore(this)
         wallpapers = WallpaperLibrary(this)
+        rotation = WallpaperRotation(this)
         settings = settingsStore.load()
         welcome = WelcomeStore(this)
         showWelcome = !welcome.seen
@@ -135,11 +142,14 @@ class MainActivity : ComponentActivity() {
                     weatherLoading = weatherLoading && settings.showsWeather,
                     onSettingsChange = ::changeSettings,
                     wallpapers = wallpapers,
-                    onPickWallpaper = { file ->
-                        changeSettings(settings.copy(wallpaper = file.name))
-                        refreshWallpaper()
-                    },
+                    onPickWallpaper = ::pickWallpaper,
                     onWallpapersChanged = ::refreshWallpaper,
+                    rotation = RotationControls(
+                        photo = rotation.photoFor(wallpaper?.version),
+                        status = rotationStatus,
+                        onNext = { lifecycleScope.launch { nextWallpaper() } },
+                    ),
+                    onBare = { homeBare = it },
                     onReorder = { move -> home?.let { update(it.withOrder(move)) } },
                     onSortApps = {
                         home?.let { current ->
@@ -184,6 +194,7 @@ class MainActivity : ComponentActivity() {
 
         keepWeatherFresh()
         keepUpdateChecked()
+        keepWallpaperChanging()
 
         // Read now: onResume clears it before the coroutine below gets past its first disk read.
         val returnWasPending = store.returnPending()
@@ -356,6 +367,66 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Only while the launcher is on screen, like the weather. A change that came due meanwhile happens on return. */
+    private fun keepWallpaperChanging() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                snapshotFlow { settings.wallpaperSource to settings.changeEvery }.collectLatest { (source, every) ->
+                    every ?: return@collectLatest
+                    while (true) {
+                        val firstPhoto = source == WallpaperSource.Online && withContext(Dispatchers.IO) { rotation.onlineFile() } == null
+                        val wait = if (firstPhoto) 0 else rotation.load(source).waitMs(System.currentTimeMillis(), every)
+                        if (wait > 0) {
+                            delay(wait)
+                            continue
+                        }
+                        // Not behind an open panel or the app grid, except for the first photo, which was just asked for.
+                        if (!firstPhoto) snapshotFlow { homeBare }.first { it }
+                        if (!nextWallpaper()) delay(WallpaperRotation.RETRY_AFTER_MS)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Shows the next photo of the chosen source. False if there wasn't one, or it couldn't be downloaded. */
+    private suspend fun nextWallpaper(): Boolean {
+        if (rotationStatus == RotationStatus.Changing) return false
+        rotationStatus = RotationStatus.Changing
+        var result = RotationStatus.Idle
+        try {
+            if (settings.wallpaperSource == WallpaperSource.Online) {
+                rotation.nextOnline()
+            } else {
+                val photos = withContext(Dispatchers.IO) { wallpapers.list() }.filter { !isVideoFile(it) }.map { it.name }
+                val showing = wallpaper?.version?.substringBefore(':')?.let { File(it).name }
+                val next = rotation.load(WallpaperSource.Mine).copy(current = showing).advance(photos, System.currentTimeMillis()) ?: return false
+                rotation.save(WallpaperSource.Mine, next)
+                changeSettings(settings.copy(wallpaper = next.current))
+            }
+            refreshWallpaper()
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logProblem("Couldn't change the photo", e)
+            result = RotationStatus.Failed
+            return false
+        } finally {
+            rotationStatus = result
+        }
+    }
+
+    /** Picked by hand, so it stays: for good, or for a whole interval if the user's own photos change. */
+    private fun pickWallpaper(file: File) {
+        startOwnInterval()
+        changeSettings(settings.copy(wallpaper = file.name, wallpaperSource = WallpaperSource.Mine))
+        refreshWallpaper()
+    }
+
+    private fun startOwnInterval() =
+        rotation.save(WallpaperSource.Mine, rotation.load(WallpaperSource.Mine).copy(changedAt = System.currentTimeMillis()))
+
     /** When Settings opens. Skipped if the last check was only a few minutes ago. */
     private fun checkUpdateSoon() {
         if (!Updates.needsCheck(updater.lastCheck(), System.currentTimeMillis(), Updates.SETTINGS_CHECK_AFTER_MS)) return
@@ -372,9 +443,10 @@ class MainActivity : ComponentActivity() {
 
     /** Resets dock, hidden apps, settings and caches. Wallpaper photos and videos are kept. */
     private fun resetLauncher() {
-        listOf("home", "settings", WeatherService.PREFS, Updater.PREFS).forEach { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }
+        listOf("home", "settings", WeatherService.PREFS, Updater.PREFS, WallpaperRotation.PREFS).forEach { getSharedPreferences(it, MODE_PRIVATE).edit().clear().commit() }
         wallpaperCacheRoot(this).deleteRecursively()
         blurTrackRoot(this).deleteRecursively()
+        WallpaperRotation.onlineRoot(this).deleteRecursively()
         cacheDir.listFiles().orEmpty().forEach { it.deleteRecursively() }
     }
 
@@ -456,11 +528,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** The chosen wallpaper first, then the rest of the library, without ones that couldn't be shown. */
+    /** The online photo while those are on, else the chosen wallpaper first, then the rest of the library, without ones that couldn't be shown. */
     private fun wallpaperCandidates(): List<Pair<File, String>> {
         wallpapers.seedDefault()
         val chosen = settings.wallpaper?.let { File(wallpapers.folder, it) }?.takeIf { it.exists() }
-        return (listOfNotNull(chosen) + wallpapers.list())
+        val online = if (settings.wallpaperSource == WallpaperSource.Online) rotation.onlineFile() else null
+        return (listOfNotNull(online, chosen) + wallpapers.list())
             .distinct()
             .map { it to wallpaperVersion(it) }
             .filter { it.second !in brokenWallpapers }
@@ -485,12 +558,17 @@ class MainActivity : ComponentActivity() {
 
     private fun changeSettings(next: LauncherSettings) {
         val packChanged = next.iconPack != settings.iconPack
+        val sourceChanged = next.wallpaperSource != settings.wallpaperSource
+        val ownChanged = sourceChanged || next.ownEvery != settings.ownEvery
         // Before settings changes, so the weather loop restarts with the new city's reading.
         if (next.weatherCity != settings.weatherCity) weather = next.weatherCity?.let(weatherService::cached)
         settings = next
         sounds.settings = next
         settingsStore.save(next)
         if (packChanged) refreshApps()
+        // The wallpaper showing gets a whole interval first.
+        if (ownChanged && next.wallpaperSource == WallpaperSource.Mine) startOwnInterval()
+        if (sourceChanged) refreshWallpaper()
     }
 
     private fun update(next: Home) {
