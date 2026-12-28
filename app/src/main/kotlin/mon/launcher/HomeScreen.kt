@@ -77,10 +77,12 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
@@ -89,6 +91,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import mon.launcher.core.Action
 import mon.launcher.core.TileMove
+import mon.launcher.core.DockTint
 import mon.launcher.core.Focus
 import mon.launcher.core.Home
 import mon.launcher.core.Place
@@ -171,6 +174,9 @@ fun HomeScreen(
     wallpapers: WallpaperLibrary,
     onPickWallpaper: (File) -> Unit,
     onWallpapersChanged: () -> Unit,
+    rotation: RotationControls,
+    /** Whether nothing is open on top of the home screen. The wallpaper changes by itself only then. */
+    onBare: (Boolean) -> Unit,
     /** A finished move on the dock, the grid or the hidden page. */
     onReorder: (TileMove) -> Unit,
     /** Back to A to Z on the grid and the hidden page. */
@@ -221,7 +227,7 @@ fun HomeScreen(
     val gridState = rememberLazyGridState()
     val hiddenState = rememberLazyGridState()
     val dockState = rememberLazyListState()
-    val scrollMargin = with(LocalDensity.current) { 24.dp.toPx() }
+    val scrollMargin = with(LocalDensity.current) { 32.dp.toPx() } // room for the name below a tile
 
     // On the first frame with data, open the focus target's overlay without animating.
     var placed by remember { mutableStateOf(false) }
@@ -357,7 +363,10 @@ fun HomeScreen(
     val bare = overlay == Overlay.None && !showSettings && !showWallpapers && menu == null && !showWelcome
     val videoPlaying = bare && !idle
     // Keys pressed in a dialog never reach the activity, so closing the last thing on top counts as one.
-    LaunchedEffect(bare) { if (bare) onActive() }
+    LaunchedEffect(bare) {
+        onBare(bare)
+        if (bare) onActive()
+    }
     val liveGlass = rememberLiveGlass(
         video?.track, videoClock, running = video != null && videoPlaying && videoRendering, showing = videoRendering,
     )
@@ -367,6 +376,7 @@ fun HomeScreen(
         LocalWallpaper provides wallpaper,
         LocalLiveGlass provides liveGlass,
         LocalFocusGlow provides settings.focusGlow,
+        LocalAppName provides settings.appName,
     ) {
         // No background here: WallpaperLayer fills black only where the wallpaper doesn't cover.
         Box(Modifier.fillMaxSize().onSizeChanged { screen = it }) {
@@ -385,6 +395,7 @@ fun HomeScreen(
                 weather = weather,
                 weatherLoading = weatherLoading,
                 fahrenheit = settings.fahrenheit ?: Weather.defaultsToFahrenheit(Locale.getDefault().country),
+                shade = wallpaper?.clockShade ?: 0f,
                 modifier = Modifier.align(Alignment.TopEnd)
                     // Inter's line height puts space above the digits; this lines their tops up with the button.
                     .padding(top = CORNER_TOP - 10.dp, end = CORNER_SIDE),
@@ -437,6 +448,7 @@ fun HomeScreen(
                         onMoveStep = { by -> dockMove?.let { moveTo(it.step(by)) } },
                         onMoveDone = ::finishMove,
                         backdrop = wallpaper?.glassImage,
+                        tint = wallpaper?.dockTint ?: DockTint.LIGHTEST,
                         screen = screen,
                         state = dockState,
                         images = images,
@@ -502,6 +514,7 @@ fun HomeScreen(
                     onSettingsChange,
                     // Shown on top of Settings so closing it returns there.
                     onOpenWallpapers = { showWallpapers = true },
+                    rotation = rotation,
                     onShowWelcome = {
                         showSettings = false
                         onShowWelcome()
@@ -595,6 +608,7 @@ private fun Dock(
     onMoveStep: (Int) -> Unit,
     onMoveDone: () -> Unit,
     backdrop: ImageBitmap?,
+    tint: Float,
     screen: IntSize,
     state: LazyListState,
     images: TileImages,
@@ -608,77 +622,105 @@ private fun Dock(
     // Ignore the OK release left over from picking Move in the menu.
     var movePressed by remember { mutableStateOf(false) }
     LaunchedEffect(move == null) { movePressed = false }
-    Box(
-        Modifier
-            .padding(bottom = 34.dp)
-            .widthIn(max = 920.dp)
-            .dockGlass(backdrop, screen, corner = DOCK_CORNER)
-            .clip(RoundedCornerShape(DOCK_CORNER))
-            .onPreviewKeyEvent {
-                if (move != null) {
-                    // In move mode the dock consumes all navigation keys.
-                    when {
-                        it.isSelect -> {
-                            if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) movePressed = true
-                            if (it.type == KeyEventType.KeyUp && movePressed) {
-                                movePressed = false
-                                onMoveDone()
+    val showName = LocalAppName.current
+    var focused by remember { mutableStateOf<String?>(null) }
+    // The name hangs in the space below the dock, which is a little higher up to make room.
+    Box(Modifier.padding(bottom = if (showName) 42.dp else 34.dp)) {
+        Box(
+            Modifier
+                .widthIn(max = 920.dp)
+                .dockGlass(backdrop, screen, corner = DOCK_CORNER, tint = tint, floating = true)
+                .clip(RoundedCornerShape(DOCK_CORNER))
+                .onPreviewKeyEvent {
+                    if (move != null) {
+                        // In move mode the dock consumes all navigation keys.
+                        when {
+                            it.isSelect -> {
+                                if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) movePressed = true
+                                if (it.type == KeyEventType.KeyUp && movePressed) {
+                                    movePressed = false
+                                    onMoveDone()
+                                }
                             }
+                            it.type == KeyEventType.KeyDown && it.key == Key.DirectionLeft -> onMoveStep(-1)
+                            it.type == KeyEventType.KeyDown && it.key == Key.DirectionRight -> onMoveStep(1)
+                            it.key == Key.DirectionUp || it.key == Key.DirectionDown -> Unit
+                            else -> return@onPreviewKeyEvent false
                         }
-                        it.type == KeyEventType.KeyDown && it.key == Key.DirectionLeft -> onMoveStep(-1)
-                        it.type == KeyEventType.KeyDown && it.key == Key.DirectionRight -> onMoveStep(1)
-                        it.key == Key.DirectionUp || it.key == Key.DirectionDown -> Unit
+                        return@onPreviewKeyEvent true
+                    }
+                    if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (it.key) {
+                        Key.DirectionDown -> onOpenGrid()
+                        Key.DirectionUp -> onOpenSettingsButton()
                         else -> return@onPreviewKeyEvent false
                     }
-                    return@onPreviewKeyEvent true
-                }
-                if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (it.key) {
-                    Key.DirectionDown -> onOpenGrid()
-                    Key.DirectionUp -> onOpenSettingsButton()
-                    else -> return@onPreviewKeyEvent false
-                }
-                true
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        LazyRow(
-            state = state,
-            modifier = Modifier.fadeScrolledEdges(state),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-            contentPadding = PaddingValues(horizontal = DOCK_PADDING, vertical = DOCK_PADDING),
-            verticalAlignment = Alignment.CenterVertically,
+                    true
+                },
+            contentAlignment = Alignment.Center,
         ) {
-            itemsIndexed(tiles, key = { _, t -> t.packageName }) { index, tile ->
-                val isMoving = move?.packageName == tile.packageName
-                val dim by animateFloatAsState(if (move != null && !isMoving) 0.35f else 1f, tween(220), label = "dockDim")
-                val lift by animateFloatAsState(if (isMoving) 1.08f else 1f, tween(220, easing = FastOutSlowInEasing), label = "dockLift")
-                Box(
-                    Modifier
-                        .animateItem(placementSpec = tween(260, easing = FastOutSlowInEasing))
-                        .graphicsLayer {
-                            alpha = dim
-                            scaleX = lift
-                            scaleY = lift
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AppTile(
-                        tile = tile,
-                        size = DOCK_TILE,
-                        images = images,
-                        requester = requesters.requesterFor(tile.packageName),
-                        onClick = { onLaunch(tile) },
-                        onLongPress = { onMenu(tile) },
-                        moving = isMoving,
-                        modifier = Modifier
-                            .onFocusChanged { if (it.hasFocus) onFocused(tile) }
-                            // Stop focus at the dock's ends so Left doesn't jump to the settings button.
-                            .then(if (index == 0) Modifier.opensOn(Key.DirectionLeft) {} else Modifier)
-                            .then(if (index == tiles.lastIndex) Modifier.opensOn(Key.DirectionRight) {} else Modifier),
-                    )
-                    MoveArrows(DOCK_TILE, left = isMoving && move?.canMoveLeft == true, right = isMoving && move?.canMoveRight == true)
+            LazyRow(
+                state = state,
+                modifier = Modifier.fadeScrolledEdges(state),
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(horizontal = DOCK_PADDING, vertical = DOCK_PADDING),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                itemsIndexed(tiles, key = { _, t -> t.packageName }) { index, tile ->
+                    val isMoving = move?.packageName == tile.packageName
+                    val dim by animateFloatAsState(if (move != null && !isMoving) 0.35f else 1f, tween(220), label = "dockDim")
+                    val lift by animateFloatAsState(if (isMoving) 1.08f else 1f, tween(220, easing = FastOutSlowInEasing), label = "dockLift")
+                    Box(
+                        Modifier
+                            .animateItem(placementSpec = tween(260, easing = FastOutSlowInEasing))
+                            .graphicsLayer {
+                                alpha = dim
+                                scaleX = lift
+                                scaleY = lift
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AppTile(
+                            tile = tile,
+                            size = DOCK_TILE,
+                            images = images,
+                            requester = requesters.requesterFor(tile.packageName),
+                            onClick = { onLaunch(tile) },
+                            onLongPress = { onMenu(tile) },
+                            moving = isMoving,
+                            modifier = Modifier
+                                .onFocusChanged {
+                                    if (it.hasFocus) {
+                                        focused = tile.packageName
+                                        onFocused(tile)
+                                    } else if (focused == tile.packageName) {
+                                        focused = null
+                                    }
+                                }
+                                // Stop focus at the dock's ends so Left doesn't jump to the settings button.
+                                .then(if (index == 0) Modifier.opensOn(Key.DirectionLeft) {} else Modifier)
+                                .then(if (index == tiles.lastIndex) Modifier.opensOn(Key.DirectionRight) {} else Modifier),
+                        )
+                        MoveArrows(DOCK_TILE, left = isMoving && move?.canMoveLeft == true, right = isMoving && move?.canMoveRight == true)
+                    }
                 }
+            }
+        }
+
+        tiles.firstOrNull { it.packageName == focused }?.takeIf { showName && move == null }?.let { tile ->
+            key(tile.packageName) {
+                AppName(
+                    tile.label,
+                    Modifier.align(Alignment.BottomStart).layout { measurable, _ ->
+                        val text = measurable.measure(Constraints(maxWidth = (DOCK_TILE.width + 60.dp).roundToPx()))
+                        layout(0, 0) {
+                            // Read while placing, so the name follows when the dock scrolls.
+                            val row = state.layoutInfo
+                            val item = row.visibleItemsInfo.firstOrNull { it.key == tile.packageName } ?: return@layout
+                            text.place(item.offset - row.viewportStartOffset + (item.size - text.width) / 2, 8.dp.roundToPx())
+                        }
+                    },
+                )
             }
         }
     }
@@ -807,7 +849,8 @@ private fun AppsPage(
             state = state,
             contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = if (title == null) 52.dp else 20.dp, bottom = 40.dp),
             horizontalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(28.dp),
+            // The selected app's name goes between the rows.
+            verticalArrangement = Arrangement.spacedBy(if (LocalAppName.current) 38.dp else 28.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             itemsIndexed(tiles, key = { _, t -> t.packageName }) { index, tile ->
@@ -832,6 +875,7 @@ private fun AppsPage(
                         onClick = { onLaunch(tile) },
                         onLongPress = { onMenu(tile) },
                         moving = isMoving,
+                        nameBelow = true,
                         modifier = tileModifier(index).onFocusChanged { if (it.hasFocus) onFocused(tile) },
                     )
                     MoveArrows(

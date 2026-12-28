@@ -1,5 +1,7 @@
 package mon.launcher
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import mon.launcher.core.DockTint
 
 private val NO_WALLPAPER_GLASS = Color(0xFF2A2B31)
 
@@ -49,13 +52,18 @@ fun Modifier.dockGlass(
     screen: IntSize,
     corner: Dp,
     rimStrength: Float = 1f,
-    tint: Float = 0.18f,
+    /** How much the glass is darkened. A change fades in, like the new wallpaper it comes with. */
+    tint: Float = DockTint.LIGHTEST,
+    /** A wide, soft shadow, so it stands out from a photo with a lot of detail. */
+    floating: Boolean = false,
 ): Modifier = composed {
     var origin by remember { mutableStateOf(Offset.Zero) }
+    val shade by animateFloatAsState(tint, tween(600), label = "glassTint")
     // Only the light glass follows the video. Panels use the heavy blur over a paused video.
     val live = LocalLiveGlass.current?.takeIf { backdrop != null && backdrop === LocalWallpaper.current?.glassImage }
     onGloballyPositioned { origin = it.positionInRoot() }.drawBehind {
         val radius = CornerRadius(corner.toPx().coerceAtMost(size.height / 2))
+        if (floating) shadowOutside(radius, blur = 26.dp.toPx(), dropY = 12.dp.toPx(), alpha = 0.85f)
         glassClip.reset()
         glassClip.addRoundRect(RoundRect(0f, 0f, size.width, size.height, radius))
         clipPath(glassClip) {
@@ -73,7 +81,7 @@ fun Modifier.dockGlass(
                 // Opaque base, so content behind the glass doesn't show through.
                 drawRect(NO_WALLPAPER_GLASS)
             }
-            drawRect(Color.Black.copy(alpha = tint))
+            drawRect(Color.Black.copy(alpha = shade))
             drawRect(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.07f), 0.35f to Color.Transparent))
         }
         val width = 1.dp.toPx()
@@ -124,10 +132,10 @@ private val shadowDrawPaint = android.graphics.Paint(android.graphics.Paint.FILT
 
 /**
  * Pre-rendered shadows. A blur computed while drawing runs on the CPU, and focus animations used to
- * redo it on every frame for every tile. Few sizes exist (dock tile, grid tile, panel rows, button),
- * so a small cache covers them: a grid tile's focused shadow is about 140 KB (one byte per pixel).
+ * redo it on every frame for every tile. Few sizes exist (dock, dock tile, grid tile, panel rows, button),
+ * so a small cache covers them: a grid tile's focused shadow is about 140 KB (one byte per pixel), a full dock's about 900 KB.
  */
-private val shadowMasks = object : android.util.LruCache<ShadowKey, ShadowMask>(2 * 1024 * 1024) {
+private val shadowMasks = object : android.util.LruCache<ShadowKey, ShadowMask>(3 * 1024 * 1024) {
     override fun sizeOf(key: ShadowKey, value: ShadowMask) = value.bitmap.allocationByteCount
 }
 

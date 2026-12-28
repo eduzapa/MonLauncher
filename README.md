@@ -26,6 +26,7 @@ Early beta.
 - Updates from inside the app: Settings shows when a new version is out, and installs it
 - Custom wallpapers: pick one from Download, or send one from your phone or computer by scanning a QR code
 - Video wallpapers: a short clip plays behind the home screen, muted and looping, and the dock glass follows it
+- Wallpapers that change by themselves, every minute to every day: your own photos, or [featured wallpapers](docs/featured-wallpapers.md) from Microsoft and Google
 - Icon pack support
 - Navigation sounds, with on/off and volume settings
 - Diagnostics: view crash reports on your phone and download them to send with a bug report

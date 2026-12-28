@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -20,9 +21,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import mon.launcher.core.ClockShade
 import mon.launcher.core.Weather
 import mon.launcher.core.WeatherReading
 import java.text.SimpleDateFormat
@@ -42,7 +48,14 @@ import java.util.Locale
  * shows that it's on its way, e.g. right after turning it on.
  */
 @Composable
-fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean, modifier: Modifier = Modifier) {
+fun Clock(
+    weather: WeatherReading?,
+    weatherLoading: Boolean,
+    fahrenheit: Boolean,
+    /** From 0 to 1: how much darker to make the photo behind the text, and how much more solid the text. See [ClockShade]. */
+    shade: Float,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     var now by remember { mutableStateOf(Date()) }
     LaunchedEffect(Unit) {
@@ -61,9 +74,10 @@ fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean
             SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "EEEEMMMMd"), locale),
         )
     }
-    val shadow = Shadow(Color.Black.copy(alpha = 0.4f), Offset(0f, 1.5f), 12f)
+    val shadow = Shadow(Color.Black.copy(alpha = 0.4f + 0.2f * shade), Offset(0f, 1.5f), 12f)
+    val behind by animateFloatAsState(shade, tween(600), label = "clockShade")
     // Time on top, date underneath, both right-aligned. The time's top lines up with the settings button.
-    Column(modifier, horizontalAlignment = Alignment.End) {
+    Column(modifier.drawBehind { softShade(behind) }, horizontalAlignment = Alignment.End) {
         Row {
             BasicText(
                 formats.first.format(now),
@@ -82,7 +96,7 @@ fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean
                     amPm.format(now),
                     Modifier.alignByBaseline().padding(start = 6.dp),
                     style = TextStyle(
-                        color = Color.White.copy(alpha = 0.85f),
+                        color = Color.White.copy(alpha = 0.85f + 0.15f * shade),
                         fontFamily = Inter,
                         fontWeight = FontWeight.Medium,
                         fontSize = 18.sp,
@@ -92,7 +106,7 @@ fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean
             }
         }
         val small = TextStyle(
-            color = Color.White.copy(alpha = 0.8f),
+            color = Color.White.copy(alpha = 0.8f + 0.2f * shade),
             fontFamily = Inter,
             fontWeight = FontWeight.Medium,
             fontSize = 20.sp,
@@ -135,7 +149,7 @@ fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean
             // A bigger gap than above the date: it belongs to the block, but it's a separate thing.
             // The row is slightly shorter than this text. Clipping would cut the shadow to a box, so it's off.
             Row(Modifier.padding(top = 10.dp).height(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                WeatherIcon(reading.sky, Modifier.size(24.dp))
+                WeatherIcon(reading.sky, Modifier.size(24.dp), alpha = 0.8f + 0.2f * shade)
                 BasicText(
                     "${Weather.degrees(reading.temperature, fahrenheit)}°",
                     Modifier.padding(start = 8.dp),
@@ -145,10 +159,24 @@ fun Clock(weather: WeatherReading?, weatherLoading: Boolean, fahrenheit: Boolean
                 BasicText(
                     "${Weather.degrees(reading.high, fahrenheit)}° / ${Weather.degrees(reading.low, fahrenheit)}°",
                     Modifier.padding(start = 16.dp),
-                    style = small.copy(color = Color.White.copy(alpha = 0.6f)),
+                    style = small.copy(color = Color.White.copy(alpha = 0.6f + 0.3f * shade)),
                     overflow = TextOverflow.Visible,
                 )
             }
         }
+    }
+}
+
+/** Darkens the photo around the text, fading out well past it so that no edge shows. */
+private fun DrawScope.softShade(amount: Float) {
+    if (amount == 0f) return
+    val radius = size.width / 2 + 200.dp.toPx()
+    val stops = Array(9) { i ->
+        val t = i / 8f
+        t to Color.Black.copy(alpha = 0.5f * amount * (1 - t * t * (3 - 2 * t)))
+    }
+    // A circle, flattened to the shape of the block.
+    scale(1f, (size.height / 2 + 130.dp.toPx()) / radius) {
+        drawCircle(Brush.radialGradient(*stops, center = center, radius = radius), radius)
     }
 }

@@ -47,8 +47,9 @@ fun IconPackPanel(iconPacks: IconPacks, choice: String?, onPick: (String?) -> Un
     }
 }
 
+/** A row in a list where one thing is chosen. */
 @Composable
-private fun Choice(label: String, chosen: Boolean, requester: FocusRequester, onSelect: () -> Unit) {
+fun Choice(label: String, chosen: Boolean, requester: FocusRequester, onSelect: () -> Unit) {
     PanelRow(requester, onSelect = onSelect) {
         BasicText(label, style = PanelText.row)
         if (chosen) BasicText("✓", style = PanelText.value)

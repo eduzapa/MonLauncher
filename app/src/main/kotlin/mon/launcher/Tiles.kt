@@ -29,18 +29,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
@@ -65,6 +69,9 @@ const val ART_PAD_Y = 0.2f
 /** The glow around the focused app, picked in Settings. Null when it's off. */
 val LocalFocusGlow = staticCompositionLocalOf<FocusGlow?> { null }
 
+/** Whether the selected app's name shows below it. Picked in Settings. */
+val LocalAppName = staticCompositionLocalOf { true }
+
 @Composable
 fun AppTile(
     tile: Tile,
@@ -74,8 +81,10 @@ fun AppTile(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier,
-    /** The app is being moved: the glow goes away, as the lift and the arrows show which app it is. */
+    /** The app is being moved: the glow and the name go away, as the lift and the arrows show which app it is. */
     moving: Boolean = false,
+    /** Shows the name below the tile when it's selected. The dock does that itself, since it would cut it off. */
+    nameBelow: Boolean = false,
 ) {
     // Null while loading. Loads again when the app changes (an update can bring a new banner).
     val shown by produceState(
@@ -87,9 +96,43 @@ fun AppTile(
         // White for an app with no picture. Null until the picture's color is known.
         choice.color ?: shown?.let { if (it.art == null) Color.White else it.art.accent }
     }
-    FocusableTile(size, requester, onClick, onLongPress, modifier, opensApp = true, glow = glow) {
-        shown?.let { TileContent(tile, it.art, size) }
+    var focused by remember { mutableStateOf(false) }
+    Box {
+        FocusableTile(size, requester, onClick, onLongPress, modifier.onFocusChanged { focused = it.hasFocus }, opensApp = true, glow = glow) {
+            shown?.let { TileContent(tile, it.art, size) }
+        }
+        if (nameBelow && focused && LocalAppName.current && !moving) AppName(tile.label, Modifier.align(Alignment.BottomCenter).hangBelow(size.width + 20.dp, NAME_GAP))
     }
+}
+
+/** From a tile's edge to the name below it, past the focused tile's growth and glow. */
+private val NAME_GAP = 10.dp
+
+/** The selected app's name. Fades in, as it's a new one each time the selection moves. */
+@Composable
+fun AppName(name: String, modifier: Modifier = Modifier) {
+    val fade = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { fade.animateTo(1f, tween(180)) }
+    BasicText(
+        name,
+        modifier,
+        // Faded through its color, not a layer: a layer cuts the shadow off at the text's edges.
+        style = TextStyle(
+            color = Color.White.copy(alpha = fade.value),
+            fontFamily = Inter,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            shadow = Shadow(Color.Black.copy(alpha = 0.6f * fade.value), Offset(0f, 1.5f), 10f),
+        ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** Takes no room, and hangs centered [gap] below the point where it's placed. */
+private fun Modifier.hangBelow(maxWidth: Dp, gap: Dp) = layout { measurable, _ ->
+    val text = measurable.measure(Constraints(maxWidth = maxWidth.roundToPx()))
+    layout(0, 0) { text.place(-text.width / 2, gap.roundToPx()) }
 }
 
 /** A finished load. [art] is null if the app has no picture. */

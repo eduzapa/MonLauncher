@@ -29,8 +29,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import mon.launcher.core.ChangeEvery
 import mon.launcher.core.City
 import mon.launcher.core.Release
+import mon.launcher.core.WallpaperSource
 
 /** Colors for the glow around the focused app, soft enough to sit with the glass. Saved by name, so the order can change. */
 enum class FocusGlow(val label: String, /** Null means the color of the app's logo. */ val color: Color?) {
@@ -59,7 +61,16 @@ data class LauncherSettings(
     val fahrenheit: Boolean? = null,
     /** Null means no glow. */
     val focusGlow: FocusGlow? = null,
+    /** The selected app's name below it. */
+    val appName: Boolean = true,
+    val wallpaperSource: WallpaperSource = WallpaperSource.Mine,
+    /** How often the user's own photos change. Null means the wallpaper stays on [wallpaper]. */
+    val ownEvery: ChangeEvery? = null,
+    val onlineEvery: ChangeEvery = ChangeEvery.Minutes10,
 ) {
+    /** How often the wallpaper changes by itself now. Null means it doesn't. */
+    val changeEvery get() = if (wallpaperSource == WallpaperSource.Online) onlineEvery else ownEvery
+
     val showsWeather get() = weatherOn && weatherCity != null
 
     companion object {
@@ -79,7 +90,13 @@ class SettingsStore(context: Context) {
         weatherCity = loadCity(),
         fahrenheit = if (prefs.contains(FAHRENHEIT)) prefs.getBoolean(FAHRENHEIT, false) else null,
         focusGlow = prefs.getString(FOCUS_GLOW, null)?.let { name -> FocusGlow.entries.firstOrNull { it.name == name } },
+        appName = prefs.getBoolean(APP_NAME, true),
+        wallpaperSource = WallpaperSource.entries.firstOrNull { it.name == prefs.getString(WALLPAPER_SOURCE, null) } ?: WallpaperSource.Mine,
+        ownEvery = every(OWN_EVERY),
+        onlineEvery = every(ONLINE_EVERY) ?: LauncherSettings().onlineEvery,
     )
+
+    private fun every(key: String) = ChangeEvery.entries.firstOrNull { it.name == prefs.getString(key, null) }
 
     private fun loadCity(): City? {
         val latitude = prefs.getString(CITY_LATITUDE, null)?.toDoubleOrNull() ?: return null
@@ -99,6 +116,10 @@ class SettingsStore(context: Context) {
             .putInt(SOUND_VOLUME, settings.soundVolume)
             .putString(WALLPAPER, settings.wallpaper)
             .putString(FOCUS_GLOW, settings.focusGlow?.name)
+            .putBoolean(APP_NAME, settings.appName)
+            .putString(WALLPAPER_SOURCE, settings.wallpaperSource.name)
+            .putString(OWN_EVERY, settings.ownEvery?.name)
+            .putString(ONLINE_EVERY, settings.onlineEvery.name)
             .apply {
                 if (settings.iconPack == null) remove(ICON_PACK) else putString(ICON_PACK, settings.iconPack)
                 putBoolean(WEATHER_ON, settings.weatherOn)
@@ -126,6 +147,10 @@ class SettingsStore(context: Context) {
         const val WEATHER_ON = "weather_on"
         const val FAHRENHEIT = "fahrenheit"
         const val FOCUS_GLOW = "focus_glow"
+        const val APP_NAME = "app_name"
+        const val WALLPAPER_SOURCE = "wallpaper_source"
+        const val OWN_EVERY = "own_every"
+        const val ONLINE_EVERY = "online_every"
         const val CITY_NAME = "weather_city_name"
         const val CITY_REGION = "weather_city_region"
         const val CITY_COUNTRY = "weather_city_country"
@@ -145,7 +170,9 @@ fun openAndroidSettings(context: Context) {
 fun SettingsPanel(
     settings: LauncherSettings,
     onChange: (LauncherSettings) -> Unit,
+    /** The page with the user's own wallpapers. */
     onOpenWallpapers: () -> Unit,
+    rotation: RotationControls,
     onShowWelcome: () -> Unit,
     /** With [customOrder], decides whether the Apps row shows. */
     hiddenCount: Int,
@@ -161,8 +188,10 @@ fun SettingsPanel(
     val sounds = LocalSounds.current
     val context = LocalContext.current
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showWallpaper by remember { mutableStateOf(false) }
     var showIconPacks by remember { mutableStateOf(false) }
     var showWeather by remember { mutableStateOf(false) }
+    var showSelected by remember { mutableStateOf(false) }
     var showCitySearch by remember { mutableStateOf(false) }
     var showUpdate by remember { mutableStateOf(false) }
     var showApps by remember { mutableStateOf(false) }
@@ -218,28 +247,17 @@ fun SettingsPanel(
             BasicText("Volume", style = PanelText.row)
             VolumeBar(settings.soundVolume, enabled = settings.soundsOn)
         }
-        PanelRow(remember { FocusRequester() }, onSelect = onOpenWallpapers) {
+        PanelRow(remember { FocusRequester() }, onSelect = { showWallpaper = true }) {
             BasicText("Wallpaper", style = PanelText.row)
-            BasicText("›", style = PanelText.value)
+            BasicText("${settings.wallpaperSource.label}  ›", style = PanelText.value, maxLines = 1)
         }
         PanelRow(remember { FocusRequester() }, onSelect = { showIconPacks = true }) {
             BasicText("Icon pack", style = PanelText.row)
             BasicText("${iconPackName.orEmpty()}  ›", style = PanelText.value, maxLines = 1)
         }
-        val stepGlow = { step: Int ->
-            val choices = listOf(null) + FocusGlow.entries
-            onChange(settings.copy(focusGlow = choices[(choices.indexOf(settings.focusGlow) + step).mod(choices.size)]))
-        }
-        PanelRow(
-            remember { FocusRequester() },
-            onSelect = { stepGlow(1) },
-            onAdjust = { step ->
-                stepGlow(step)
-                sounds?.stepped()
-            },
-        ) {
-            BasicText("Focus Glow", style = PanelText.row)
-            GlowChoice(settings.focusGlow)
+        PanelRow(remember { FocusRequester() }, onSelect = { showSelected = true }) {
+            BasicText("Selected app", style = PanelText.row)
+            BasicText("›", style = PanelText.value)
         }
         // Only when there's something in it.
         if (hiddenCount > 0 || customOrder) {
@@ -270,8 +288,10 @@ fun SettingsPanel(
     if (showApps) {
         AppsSettingsPanel(hiddenCount, onOpenHidden, customOrder, onSortApps, onDismiss = { showApps = false })
     }
+    if (showWallpaper) WallpaperPanel(settings, onChange, rotation, onOpenWallpapers, onDismiss = { showWallpaper = false })
     if (showUpdate) update?.let { UpdatePanel(it, onDismiss = { showUpdate = false }) }
     if (showWeather) WeatherPanel(settings, onChange, onDismiss = { showWeather = false })
+    if (showSelected) SelectedAppPanel(settings, onChange, onDismiss = { showSelected = false })
     if (showCitySearch) {
         CitySearchPanel(
             onPick = { city ->
@@ -335,6 +355,35 @@ private fun GlowChoice(glow: FocusGlow?) {
         }
         BasicText(glow?.label ?: "Off", style = PanelText.value)
         BasicText("›", style = arrow)
+    }
+}
+
+/** How the selected app stands out, opened from the Selected app row in Settings. */
+@Composable
+private fun SelectedAppPanel(settings: LauncherSettings, onChange: (LauncherSettings) -> Unit, onDismiss: () -> Unit) {
+    val sounds = LocalSounds.current
+    GlassPanel("Selected app", width = 380.dp, onDismiss = onDismiss) {
+        val first = remember { FocusRequester() }
+        LaunchedEffect(Unit) { awaitFocus { first } }
+        val stepGlow = { step: Int ->
+            val choices = listOf(null) + FocusGlow.entries
+            onChange(settings.copy(focusGlow = choices[(choices.indexOf(settings.focusGlow) + step).mod(choices.size)]))
+        }
+        PanelRow(
+            first,
+            onSelect = { stepGlow(1) },
+            onAdjust = { step ->
+                stepGlow(step)
+                sounds?.stepped()
+            },
+        ) {
+            BasicText("Focus Glow", style = PanelText.row)
+            GlowChoice(settings.focusGlow)
+        }
+        PanelRow(remember { FocusRequester() }, onSelect = { onChange(settings.copy(appName = !settings.appName)) }) {
+            BasicText("Name", style = PanelText.row)
+            BasicText(if (settings.appName) "On" else "Off", style = PanelText.value)
+        }
     }
 }
 
