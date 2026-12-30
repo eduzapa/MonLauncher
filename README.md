@@ -194,3 +194,7 @@ Open an [Issue](https://github.com/monfbull/MonLauncher/issues) with:
 ## License
 
 GPL-3.0 — see [LICENSE](LICENSE)
+
+## Aerial Views integration
+
+In this fork, install Aerial Views 1.8 or newer and select **Settings → Wallpaper → Aerial Views**. You can set the interval or choose **Next video**. Configure the available sources in Aerial Views under its Projectivy wallpaper settings. The AIDL and Parcelable contract comes from the GPLv3 [Aerial Views project](https://github.com/theothernt/AerialViews/tree/ce8a5c4bf8cbaf388ae6e7d9a96bea5d12090241/projectivyapi).

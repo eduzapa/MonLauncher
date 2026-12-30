@@ -20,7 +20,7 @@
 
     <application
         android:name=".MonApp"
-        android:label="MonLauncher"
+        android:label="MonLauncher Aerial"
         android:banner="@drawable/banner"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"

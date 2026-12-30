@@ -18,6 +18,7 @@ enum class ChangeEvery(val label: String, minutes: Long) {
 enum class WallpaperSource(val label: String) {
     Mine("Your wallpapers"),
     Online("Featured wallpapers"),
+    Aerial("Aerial Views"),
 }
 
 /** Goes through every photo once in a random order, then starts over in a new one. */

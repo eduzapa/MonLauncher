@@ -32,6 +32,7 @@ import mon.launcher.core.Focus
 import mon.launcher.core.Home
 import mon.launcher.core.Place
 import mon.launcher.core.Release
+import mon.launcher.core.Rotation
 import mon.launcher.core.Updates
 import mon.launcher.core.WallpaperSource
 import mon.launcher.core.Weather
@@ -49,6 +50,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var weatherService: WeatherService
     private lateinit var updater: Updater
     private lateinit var rotation: WallpaperRotation
+    private val aerialCatalog by lazy { AerialCatalog(applicationContext) }
+    private var aerialVideo by mutableStateOf<VideoWallpaper?>(null)
 
     private var home by mutableStateOf<Home?>(null)
     private var wallpaper by mutableStateOf<WallpaperImages?>(null)
@@ -131,6 +134,7 @@ class MainActivity : ComponentActivity() {
                 HomeScreen(
                     home = home,
                     wallpaper = wallpaper,
+                    aerialVideo = aerialVideo,
                     images = images,
                     focusRequest = focusRequest,
                     homePresses = homePresses,
@@ -374,7 +378,11 @@ class MainActivity : ComponentActivity() {
                 snapshotFlow { settings.wallpaperSource to settings.changeEvery }.collectLatest { (source, every) ->
                     every ?: return@collectLatest
                     while (true) {
-                        val firstPhoto = source == WallpaperSource.Online && withContext(Dispatchers.IO) { rotation.onlineFile() } == null
+                        val firstPhoto = when (source) {
+                            WallpaperSource.Mine -> false
+                            WallpaperSource.Online -> withContext(Dispatchers.IO) { rotation.onlineFile() } == null
+                            WallpaperSource.Aerial -> aerialVideo == null
+                        }
                         val wait = if (firstPhoto) 0 else rotation.load(source).waitMs(System.currentTimeMillis(), every)
                         if (wait > 0) {
                             delay(wait)
@@ -395,6 +403,13 @@ class MainActivity : ComponentActivity() {
         rotationStatus = RotationStatus.Changing
         var result = RotationStatus.Idle
         try {
+            if (settings.wallpaperSource == WallpaperSource.Aerial) {
+                val uri = aerialCatalog.next(aerialVideo?.uri)
+                if (settings.wallpaperSource != WallpaperSource.Aerial) return false
+                if (aerialVideo?.uri != uri) aerialVideo = VideoWallpaper(uri)
+                rotation.save(WallpaperSource.Aerial, Rotation(changedAt = System.currentTimeMillis()))
+                return true
+            }
             if (settings.wallpaperSource == WallpaperSource.Online) {
                 rotation.nextOnline()
             } else {
@@ -516,12 +531,12 @@ class MainActivity : ComponentActivity() {
     /** A video's glass frames are made after its poster is showing: it can take a minute. */
     private fun loadBlurTrack(video: VideoWallpaper?) {
         trackJob?.cancel()
-        if (video == null) return
+        val file = video?.file ?: return
         trackJob = lifecycleScope.launch {
             val job = coroutineContext[Job]
             val track = withContext(Dispatchers.IO) {
-                runCatching { BlurTrack.load(this@MainActivity, blurTrackRoot(this@MainActivity), video.file, video.durationMs, { job?.isActive == true }, background = true) }
-                    .onFailure { logProblem("Couldn't load the glass frames for ${video.file.name}", it) }
+                runCatching { BlurTrack.load(this@MainActivity, blurTrackRoot(this@MainActivity), file, video.durationMs, { job?.isActive == true }, background = true) }
+                    .onFailure { logProblem("Couldn't load the glass frames for ${file.name}", it) }
                     .getOrNull()
             }
             video.track = track
@@ -568,7 +583,10 @@ class MainActivity : ComponentActivity() {
         if (packChanged) refreshApps()
         // The wallpaper showing gets a whole interval first.
         if (ownChanged && next.wallpaperSource == WallpaperSource.Mine) startOwnInterval()
-        if (sourceChanged) refreshWallpaper()
+        if (sourceChanged) {
+            if (next.wallpaperSource != WallpaperSource.Aerial) aerialVideo = null
+            refreshWallpaper()
+        }
     }
 
     private fun update(next: Home) {

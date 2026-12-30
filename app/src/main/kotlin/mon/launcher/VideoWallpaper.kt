@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.Process
+import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceView
 import androidx.annotation.OptIn
@@ -57,6 +58,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.MediaExtractorCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -73,6 +76,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.coroutines.resume
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -876,7 +880,8 @@ private class FrameShrinker(private val rotation: Int) {
 
 /** A video wallpaper. [track] arrives later if it wasn't made at upload. */
 @Stable
-class VideoWallpaper(val file: File, val durationMs: Long) {
+class VideoWallpaper(val uri: Uri, val file: File? = null, val durationMs: Long = 0L) {
+    constructor(file: File, durationMs: Long) : this(Uri.fromFile(file), file, durationMs)
     var track by mutableStateOf<BlurTrack?>(null)
 }
 
@@ -1019,12 +1024,37 @@ fun rememberLiveGlass(track: BlurTrack?, clock: VideoClock, running: Boolean, sh
  * a frame of the video is on screen, so the still poster can show until then.
  */
 @Composable
-fun VideoWallpaperLayer(video: VideoWallpaper, clock: VideoClock, playing: Boolean, onRendering: (Boolean) -> Unit) {
+fun VideoWallpaperLayer(
+    video: VideoWallpaper,
+    clock: VideoClock,
+    playing: Boolean,
+    onStreamingGlass: (WallpaperImages) -> Unit,
+    onRendering: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var size by remember { mutableStateOf(VideoSize.UNKNOWN) }
     val rendering by rememberUpdatedState(onRendering)
-    val loop = remember(video.file) { VideoLoop(context, video.file, clock, onRendering = { rendering(it) }, onSize = { size = it }) }
+    val streamingGlass by rememberUpdatedState(onStreamingGlass)
+    var hasFrame by remember(video) { mutableStateOf(false) }
+    val loop = remember(video.uri) {
+        VideoLoop(context, video.uri, clock, onRendering = {
+            hasFrame = it
+            rendering(it)
+        }, onSize = { size = it })
+    }
+    LaunchedEffect(loop, hasFrame, playing) {
+        if (video.file != null || !hasFrame) return@LaunchedEffect
+        do {
+            val frame = sampleSurface(loop.view)
+            if (frame != null) {
+                val glass = withContext(Dispatchers.Default) { Wallpaper.streamingGlass(frame) }
+                streamingGlass(glass)
+            }
+            if (!playing && frame != null) break
+            delay(1_000)
+        } while (true)
+    }
     // From the lifecycle events, not Compose state: Compose doesn't recompose while the launcher is off screen.
     DisposableEffect(loop, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1053,11 +1083,30 @@ fun VideoWallpaperLayer(video: VideoWallpaper, clock: VideoClock, playing: Boole
     }
 }
 
+/** Copies a small frame from the existing decoder surface without opening a second player. */
+private suspend fun sampleSurface(surface: SurfaceView): Bitmap? =
+    suspendCancellableCoroutine { continuation ->
+        val frame = Bitmap.createBitmap(160, 90, Bitmap.Config.ARGB_8888)
+        try {
+            PixelCopy.request(surface, frame, { result ->
+                if (result == PixelCopy.SUCCESS && continuation.isActive) {
+                    continuation.resume(frame)
+                } else {
+                    frame.recycle()
+                    if (continuation.isActive) continuation.resume(null)
+                }
+            }, Handler(Looper.getMainLooper()))
+        } catch (_: IllegalArgumentException) {
+            frame.recycle()
+            continuation.resume(null)
+        }
+    }
+
 /** One [ExoPlayer] drawing into a [SurfaceView] behind the launcher's window. Main thread only. */
 @OptIn(UnstableApi::class)
 private class VideoLoop(
     context: Context,
-    private val file: File,
+    private val uri: Uri,
     private val clock: VideoClock,
     /** False until a frame is on screen, and again once the player is gone or playback failed. */
     private val onRendering: (Boolean) -> Unit,
@@ -1157,17 +1206,17 @@ private class VideoLoop(
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                logProblem("Video wallpaper ${file.name} stopped: ${error.errorCodeName}", error)
+                logProblem("Video wallpaper stopped: ${error.errorCodeName}", error)
                 if (player === exo) failed()
             }
         })
         exo.setVideoFrameMetadataListener { presentationUs, releaseNs, _, _ -> clock.onFrame(presentationUs, releaseNs) }
         exo.setVideoSurfaceView(view)
-        exo.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        exo.setMediaItem(MediaItem.fromUri(uri))
         exo.prepare()
         exo
     } catch (e: Exception) {
-        logProblem("Couldn't play video wallpaper ${file.name}", e)
+        logProblem("Couldn't play video wallpaper", e)
         failed()
         null
     }

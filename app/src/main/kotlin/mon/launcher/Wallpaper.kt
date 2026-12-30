@@ -124,6 +124,18 @@ object Wallpaper {
         }
     }
 
+    /** Builds glass from a small frame captured from a streaming wallpaper. */
+    fun streamingGlass(frame: Bitmap): WallpaperImages {
+        val glass = blurSmall(frame, shrink = 1, radius = 3)
+        return Processed(
+            sharp = frame,
+            glassSmall = glass,
+            heavySmall = blurSmall(frame, shrink = 2, radius = 4),
+            dockTint = glass.part(0.02f, 0.75f, 0.98f, 0.94f, DockTint::of),
+            clockShade = glass.part(0.64f, 0.07f, 0.95f, 0.31f, ClockShade::of),
+        ).toImages("streaming-glass", null)
+    }
+
     private fun prune(cacheRoot: File) {
         cacheRoot.listFiles().orEmpty()
             .filter { it.isDirectory }

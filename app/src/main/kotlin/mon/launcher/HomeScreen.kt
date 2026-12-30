@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import mon.launcher.core.WallpaperSource
 import mon.launcher.core.Action
 import mon.launcher.core.TileMove
 import mon.launcher.core.DockTint
@@ -160,6 +161,7 @@ private class FocusedTile {
 fun HomeScreen(
     home: Home?,
     wallpaper: WallpaperImages?,
+    aerialVideo: VideoWallpaper?,
     images: TileImages,
     focusRequest: FocusRequest?,
     homePresses: Int,
@@ -205,9 +207,11 @@ fun HomeScreen(
     // itself, so the wallpaper is back on the very frame the grid starts to close.
     var gridSettled by remember { mutableStateOf(false) }
     val wallpaperCovered = gridSettled && overlay != Overlay.None && wallpaper != null
-    val video = wallpaper?.video
+    val video = if (settings.wallpaperSource == WallpaperSource.Aerial) aerialVideo else wallpaper?.video
     // True once a frame of the video is on screen. Until then the still poster shows.
     var videoRendering by remember(video) { mutableStateOf(false) }
+    var streamingGlass by remember(video) { mutableStateOf<WallpaperImages?>(null) }
+    val chromeWallpaper = if (aerialVideo != null && videoRendering) streamingGlass else wallpaper
     val videoClock = remember { VideoClock() }
     val settingsFocus = remember { FocusRequester() }
     // Last focused dock app, used when moving Down from the settings button.
@@ -373,7 +377,7 @@ fun HomeScreen(
 
     CompositionLocalProvider(
         LocalBringIntoViewSpec provides remember(scrollMargin) { MinimalScroll(scrollMargin) },
-        LocalWallpaper provides wallpaper,
+        LocalWallpaper provides chromeWallpaper,
         LocalLiveGlass provides liveGlass,
         LocalFocusGlow provides settings.focusGlow,
         LocalAppName provides settings.appName,
@@ -382,7 +386,11 @@ fun HomeScreen(
         Box(Modifier.fillMaxSize().onSizeChanged { screen = it }) {
             // Released while the wallpaper screen is open: an upload's glass frames need the decoder.
             if (video != null && !showWallpapers) {
-                key(video) { VideoWallpaperLayer(video, videoClock, videoPlaying) { videoRendering = it } }
+                key(video) {
+                    VideoWallpaperLayer(video, videoClock, videoPlaying, onStreamingGlass = { streamingGlass = it }) {
+                        videoRendering = it
+                    }
+                }
             }
             // For a video, the poster fades out once the video is showing, and back in if it stops.
             WallpaperLayer(
@@ -395,7 +403,7 @@ fun HomeScreen(
                 weather = weather,
                 weatherLoading = weatherLoading,
                 fahrenheit = settings.fahrenheit ?: Weather.defaultsToFahrenheit(Locale.getDefault().country),
-                shade = wallpaper?.clockShade ?: 0f,
+                shade = chromeWallpaper?.clockShade ?: 0f,
                 modifier = Modifier.align(Alignment.TopEnd)
                     // Inter's line height puts space above the digits; this lines their tops up with the button.
                     .padding(top = CORNER_TOP - 10.dp, end = CORNER_SIDE),
@@ -410,7 +418,7 @@ fun HomeScreen(
                 exit = HomeMotion.chromeOut,
             ) {
                 SettingsButton(
-                    backdrop = wallpaper?.glassImage,
+                    backdrop = chromeWallpaper?.glassImage,
                     screen = screen,
                     requester = settingsFocus,
                     onClick = { showSettings = true },
@@ -447,8 +455,8 @@ fun HomeScreen(
                         move = dockMove,
                         onMoveStep = { by -> dockMove?.let { moveTo(it.step(by)) } },
                         onMoveDone = ::finishMove,
-                        backdrop = wallpaper?.glassImage,
-                        tint = wallpaper?.dockTint ?: DockTint.LIGHTEST,
+                        backdrop = chromeWallpaper?.glassImage,
+                        tint = chromeWallpaper?.dockTint ?: DockTint.LIGHTEST,
                         screen = screen,
                         state = dockState,
                         images = images,
@@ -485,7 +493,7 @@ fun HomeScreen(
                         onMove = ::moveTo,
                         onMoveDone = ::finishMove,
                         secretIndex = if (home.showHiddenEntry) secretIndex(home.grid) else null,
-                        backdrop = wallpaper?.heavyImage,
+                        backdrop = chromeWallpaper?.heavyImage,
                         gridState = gridState,
                         hiddenState = hiddenState,
                         images = images,
@@ -544,7 +552,7 @@ fun HomeScreen(
                     library = wallpapers,
                     // The version string starts with the file path.
                     current = wallpaper?.version?.substringBefore(':')?.let { File(it).name },
-                    backdrop = wallpaper?.heavyImage,
+                    backdrop = chromeWallpaper?.heavyImage,
                     onPick = onPickWallpaper,
                     onChanged = onWallpapersChanged,
                     onDismiss = { showWallpapers = false },

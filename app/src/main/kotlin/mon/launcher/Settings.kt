@@ -67,9 +67,14 @@ data class LauncherSettings(
     /** How often the user's own photos change. Null means the wallpaper stays on [wallpaper]. */
     val ownEvery: ChangeEvery? = null,
     val onlineEvery: ChangeEvery = ChangeEvery.Minutes10,
+    val aerialEvery: ChangeEvery = ChangeEvery.Minutes5,
 ) {
     /** How often the wallpaper changes by itself now. Null means it doesn't. */
-    val changeEvery get() = if (wallpaperSource == WallpaperSource.Online) onlineEvery else ownEvery
+    val changeEvery get() = when (wallpaperSource) {
+        WallpaperSource.Mine -> ownEvery
+        WallpaperSource.Online -> onlineEvery
+        WallpaperSource.Aerial -> aerialEvery
+    }
 
     val showsWeather get() = weatherOn && weatherCity != null
 
@@ -94,6 +99,7 @@ class SettingsStore(context: Context) {
         wallpaperSource = WallpaperSource.entries.firstOrNull { it.name == prefs.getString(WALLPAPER_SOURCE, null) } ?: WallpaperSource.Mine,
         ownEvery = every(OWN_EVERY),
         onlineEvery = every(ONLINE_EVERY) ?: LauncherSettings().onlineEvery,
+        aerialEvery = every(AERIAL_EVERY) ?: LauncherSettings().aerialEvery,
     )
 
     private fun every(key: String) = ChangeEvery.entries.firstOrNull { it.name == prefs.getString(key, null) }
@@ -120,6 +126,7 @@ class SettingsStore(context: Context) {
             .putString(WALLPAPER_SOURCE, settings.wallpaperSource.name)
             .putString(OWN_EVERY, settings.ownEvery?.name)
             .putString(ONLINE_EVERY, settings.onlineEvery.name)
+            .putString(AERIAL_EVERY, settings.aerialEvery.name)
             .apply {
                 if (settings.iconPack == null) remove(ICON_PACK) else putString(ICON_PACK, settings.iconPack)
                 putBoolean(WEATHER_ON, settings.weatherOn)
@@ -151,6 +158,7 @@ class SettingsStore(context: Context) {
         const val WALLPAPER_SOURCE = "wallpaper_source"
         const val OWN_EVERY = "own_every"
         const val ONLINE_EVERY = "online_every"
+        const val AERIAL_EVERY = "aerial_every"
         const val CITY_NAME = "weather_city_name"
         const val CITY_REGION = "weather_city_region"
         const val CITY_COUNTRY = "weather_city_country"

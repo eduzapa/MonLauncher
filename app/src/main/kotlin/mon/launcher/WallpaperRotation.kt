@@ -256,43 +256,57 @@ fun WallpaperPanel(
     onOpenOwn: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val online = settings.wallpaperSource == WallpaperSource.Online
+    val source = settings.wallpaperSource
+    val ownSource = source == WallpaperSource.Mine
+    val aerial = source == WallpaperSource.Aerial
+    val changeLabel = if (aerial) "Change video" else "Change photo"
     var showEvery by remember { mutableStateOf(false) }
     GlassPanel("Wallpaper", width = 480.dp, onDismiss = onDismiss) {
         val own = remember { FocusRequester() }
         val photos = remember { FocusRequester() }
-        LaunchedEffect(Unit) { awaitFocus { if (online) photos else own } }
+        val aerialViews = remember { FocusRequester() }
+        LaunchedEffect(Unit) { awaitFocus { when (source) {
+            WallpaperSource.Mine -> own
+            WallpaperSource.Online -> photos
+            WallpaperSource.Aerial -> aerialViews
+        } } }
         PanelRow(own, onSelect = {
             onChange(settings.copy(wallpaperSource = WallpaperSource.Mine))
             onOpenOwn()
         }) {
             BasicText(WallpaperSource.Mine.label, style = PanelText.row)
-            BasicText(if (online) "›" else "✓  ›", style = PanelText.value)
+            BasicText(if (ownSource) "✓  ›" else "›", style = PanelText.value)
         }
-        Choice(WallpaperSource.Online.label, online, photos) { onChange(settings.copy(wallpaperSource = WallpaperSource.Online)) }
+        Choice(WallpaperSource.Online.label, source == WallpaperSource.Online, photos) { onChange(settings.copy(wallpaperSource = WallpaperSource.Online)) }
+        Choice(WallpaperSource.Aerial.label, aerial, aerialViews) { onChange(settings.copy(wallpaperSource = WallpaperSource.Aerial)) }
         Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.14f)))
         PanelRow(remember { FocusRequester() }, onSelect = { showEvery = true }) {
-            BasicText("Change photo", style = PanelText.row)
+            BasicText(changeLabel, style = PanelText.row)
             BasicText("${settings.changeEvery?.label ?: NEVER}  ›", style = PanelText.value)
         }
         if (settings.changeEvery != null) {
-            PanelRow(remember { FocusRequester() }, onSelect = rotation.onNext) { BasicText("Next photo", style = PanelText.row) }
+            PanelRow(remember { FocusRequester() }, onSelect = rotation.onNext) { BasicText(if (aerial) "Next video" else "Next photo", style = PanelText.row) }
         }
         when {
-            !online -> if (settings.changeEvery != null) PanelNote("Needs at least two photos. Videos aren't included.", Modifier.padding(top = 6.dp))
+            aerial -> if (rotation.status == RotationStatus.Failed) PanelNote("No videos from Aerial Views. Check that it is installed and has video sources enabled.", Modifier.padding(top = 6.dp))
+            ownSource -> if (settings.changeEvery != null) PanelNote("Needs at least two photos. Videos aren't included.", Modifier.padding(top = 6.dp))
             rotation.status == RotationStatus.Failed -> PanelNote("Couldn't get a photo. Check the internet connection.", Modifier.padding(top = 6.dp))
             rotation.photo == null -> PanelNote("Getting a photo…", Modifier.padding(top = 6.dp))
         }
     }
     if (showEvery) {
         // Online photos always change. To keep one wallpaper, there are the user's own.
-        val choices = (if (online) emptyList() else listOf(null)) + ChangeEvery.entries
-        GlassPanel("Change photo", width = 320.dp, onDismiss = { showEvery = false }) {
+        val choices = (if (ownSource) listOf(null) else emptyList()) + ChangeEvery.entries
+        GlassPanel(changeLabel, width = 320.dp, onDismiss = { showEvery = false }) {
             val requesters = remember { choices.map { FocusRequester() } }
             LaunchedEffect(Unit) { awaitFocus { requesters[choices.indexOf(settings.changeEvery)] } }
             choices.forEachIndexed { i, every ->
                 Choice(every?.label ?: NEVER, every == settings.changeEvery, requesters[i]) {
-                    onChange(if (online) settings.copy(onlineEvery = every!!) else settings.copy(ownEvery = every))
+                    onChange(when (source) {
+                        WallpaperSource.Mine -> settings.copy(ownEvery = every)
+                        WallpaperSource.Online -> settings.copy(onlineEvery = requireNotNull(every))
+                        WallpaperSource.Aerial -> settings.copy(aerialEvery = requireNotNull(every))
+                    })
                     showEvery = false
                 }
             }

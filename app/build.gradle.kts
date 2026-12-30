@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     kotlin("android")
+    kotlin("plugin.parcelize")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -10,7 +11,7 @@ android {
     namespace = "mon.launcher"
     compileSdk = 35
     defaultConfig {
-        applicationId = "mon.launcher"
+        applicationId = "mon.launcher.aerial"
         minSdk = 30
         targetSdk = 34
         // Increase versionCode for every distributed build.
@@ -60,6 +61,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures {
         compose = true
+        aidl = true
         buildConfig = true // BuildConfig.VERSION_NAME, without asking PackageManager
     }
     androidResources { noCompress += "png" }

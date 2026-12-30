@@ -27,13 +27,15 @@ import kotlin.coroutines.coroutineContext
  */
 class Updater(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val feed = BuildConfig.UPDATE_FEED_OVERRIDE.ifEmpty { Updates.LATEST_URL }
+    private val feed = BuildConfig.UPDATE_FEED_OVERRIDE.ifEmpty {
+        if (BuildConfig.APPLICATION_ID == "mon.launcher") Updates.LATEST_URL else ""
+    }
     private val apk get() = File(File(context.cacheDir, "update").apply { mkdirs() }, Updates.APK_NAME)
 
     /** The release found by the last check, if it's still newer than this build. */
     fun known(): Release? {
         // A test build's find isn't offered by a normal build, and the other way round.
-        if (prefs.getString(FEED, null) != feed) return null
+        if (feed.isEmpty() || prefs.getString(FEED, null) != feed) return null
         val version = prefs.getString(VERSION, null) ?: return null
         val release = Release(
             version = version,
@@ -49,6 +51,7 @@ class Updater(private val context: Context) {
 
     /** The newest release if it's newer than this build, otherwise null. Throws when GitHub can't be reached. */
     suspend fun check(): Release? = withContext(Dispatchers.IO) {
+        if (feed.isEmpty()) return@withContext null
         val connection = URL(feed).openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 15_000
